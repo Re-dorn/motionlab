@@ -20,9 +20,98 @@ jobs:
       - name: Fetch and verify the approved release
         run: |
           set -eu
-          mkdir site
-          curl --fail --silent --show-error --retry 3 --connect-timeout 20 --max-time 600 --compressed http://62.234.213.65/motionlab/ -o site/index.html
-          echo "ad23c1e32f1a78934afcf8e129783107a12b7cf112b0a5e20127c79ae6bfb6f6  site/index.html" | sha256sum -c -
+          verify() { echo "ad23c1e32f1a78934afcf8e129783107a12b7cf112b0a5e20127c79ae6bfb6f6  base" | sha256sum -c -; }
+          if ! (curl -fsS --max-time 65 --compressed https://lyreyja.com/motionlab/ -o base && verify); then
+            curl -fsS --retry 3 --max-time 900 --compressed http://62.234.213.65/motionlab/ -o base
+            verify
+          fi
+          python3 - <<'PY'
+          import json,re,base64,pathlib,hashlib
+          P=pathlib.Path
+          raw=P('base').read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=='ad23c1e32f1a78934afcf8e129783107a12b7cf112b0a5e20127c79ae6bfb6f6'
+          site=P('site')
+          out=site/'v2'
+          out.mkdir(parents=True,exist_ok=True)
+          def dump(x):return json.dumps(x,ensure_ascii=False,separators=(',',':')).replace('</','<\\/')
+          def save(name,x):(out/(name+'.json')).write_bytes(dump(x).encode())
+          tag=b'<script type="application/json" id="dataset">'
+          h,r=raw.split(tag)
+          data,r=r.split(b'</script>',1)
+          models,js=r.split(b'<script>')
+          d=json.loads(data)
+          for match in re.finditer(rb'id="data-(\w+)">(.*?)</script>',models,re.S):
+           name=match[1].decode()
+           m=json.loads(match[2])
+           for i,(key,v) in enumerate(m['tex'].items()):
+            fn=name+'-'+str(i)+'.png'
+            (out/fn).write_bytes(base64.b64decode(v))
+            m['tex'][key]='v2/'+fn
+           for num,v in m.pop('anim').items():
+            c=d['c'][int(num)]
+            assert c['h']==name and c['num']==int(num)
+            save(num,dict(anim=v,base=m.get('base',{}).get(num),b=c.pop('b'),baseB=c.pop('baseB',None)))
+           m.update(anim={},base={})
+           save(name,m)
+          h=h.decode().replace("img-src data: blob:","connect-src 'self'; img-src 'self' data: blob:").replace('<div id="grid">','<div id="grid">')
+          h=h.replace('<section id="player">','<section id="player"><div id="boot" style="padding:12px;text-align:center" role="status">正在打开动作库…</div>')
+          j=js.decode()
+          def rep(a,b):
+           global j
+           assert j.count(a)==1,a
+           j=j.replace(a,b)
+          rep('s.load("data:image/png;base64,"+l,','s.load(l,')
+          rep('document.getElementById("data-"+m.h)?lx(m.h,e,d):cx(m.h)','lx(m.h,e,d)')
+          rep('t??JSON.parse(document.getElementById("data-"+n).textContent)','t')
+          rep('function Ct(n,e,t,i){',r'''
+          const downloads=new Map(),ready=[false,false],versions=[0,0];
+          function getFile(key){
+           if(downloads.has(key))return downloads.get(key);
+           const p=(async()=>{
+            for(let attempt=0;attempt<3;attempt++){
+             try{
+              const res=await fetch('v2/'+key+'.json',{signal:AbortSignal.timeout(45000)});
+              if(!res.ok)throw Error(String(res.status));
+              return await res.json()
+             }catch(err){if(attempt===2)throw err}
+            }
+           })().catch(err=>{downloads.delete(key);throw err});
+           downloads.set(key,p);return p
+          }
+          function loadSlot(n,e){
+           const token=++versions[n],canvas=G("cv"+n),label=G("badge"+n),error=G("err"+n);
+           ready[n]=false;canvas.style.opacity="0";G("boot").hidden=true;
+           label.textContent="正在加载模型和动作…";
+           if(Ni[n])error.hidden=true;
+           Promise.all([getFile(e.h),getFile(e.num)]).then(([model,clip])=>{
+           if(token!==versions[n])return;
+           model.anim[e.num]=clip.anim;model.base[e.num]=clip.base;
+           e.b=e.baseOnly?clip.baseB:clip.b;
+           if(!e.p){let g=atob(e.b),v=new Uint8Array(g.length);for(let m=0;m<v.length;m++)v[m]=g.charCodeAt(m);if(e.p=new Int16Array(v.buffer),!ra(e.h)||e.mirror)for(let m=0;m<e.p.length;m+=3)e.p[m]*=-1}
+           if(!Ni[n]){label.textContent="3D 未启用";return}
+           const badge=Ni[n].set(e,mi.has(e.h)?undefined:{...model});
+           if(e.h==="EndminF")Ni[n].mask(G("mirror"+n).dataset.mask==="true");
+           if(e.h==="Nikki")Ni[n].pack(G("backpack"+n).getAttribute("aria-pressed")==="true");
+           label.textContent=e.mirror?"暖暖 · 镜像预览":badge;
+           ready[n]=true;canvas.style.opacity="1";yi();jd()
+           }).catch(err=>{
+           if(token!==versions[n])return;
+           console.error(err);label.textContent="加载失败";error.hidden=false;
+           const btn=document.createElement("button");btn.textContent="重新加载";
+           btn.onclick=()=>loadSlot(n,e);error.replaceChildren("模型或动作加载失败 ",btn)
+           })
+          }
+          function Ct(n,e,t,i){''')
+          a=j.index('if(c.textContent=c.title=ki(e)')
+          b=j.index('let h=G("backpack"+n)',a)
+          j=j[:a]+'c.textContent=c.title=ki(e);r.title=e.path;G("h"+n).value=e.h;loadSlot(n,e);'+j[b:]
+          rep('for(let u of Oe)for(let f=0;f<u.samples;f++)','for(let u of Oe)if(u.p)for(let f=0;f<u.samples;f++)')
+          rep('let e=Oe[n],t=Hu(n)','if(!ready[n])continue;let e=Oe[n],t=Hu(n)')
+          rep('()=>{c.needsUpdate=!0,e()});i.outfit','()=>{c.needsUpdate=!0,e()},undefined,()=>{const img=new Image();img.onload=()=>{c.image=img;c.needsUpdate=true;e()};img.src=l+"?retry=1"});i.outfit')
+          (site/'index.html').write_bytes((h+tag.decode()+dump(d)+'</script><script>'+j).encode())
+          print('HTML', (site/'index.html').stat().st_size,len(list(out.iterdir())))
+          
+          PY
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
