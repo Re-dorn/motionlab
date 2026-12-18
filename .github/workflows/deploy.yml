@@ -1,0 +1,30 @@
+name: Publish MotionLab
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Fetch and verify the approved release
+        run: |
+          set -eu
+          mkdir site
+          curl --fail --silent --show-error --retry 3 --connect-timeout 20 --max-time 600 --compressed http://62.234.213.65/motionlab/ -o site/index.html
+          echo "ad23c1e32f1a78934afcf8e129783107a12b7cf112b0a5e20127c79ae6bfb6f6  site/index.html" | sha256sum -c -
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
